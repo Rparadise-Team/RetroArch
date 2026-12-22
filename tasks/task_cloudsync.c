@@ -69,6 +69,7 @@ typedef struct
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
+   bool incomplete_manifest;
    /* Conflict resolution mode: 0=none, 1=keep_local, 2=keep_server */
    int conflict_resolution;
    uint32_t uploads;
@@ -77,6 +78,14 @@ typedef struct
 } task_cloud_sync_state_t;
 
 static slock_t *tcs_running_lock = NULL;
+
+/* Reserve before submitting. A callback can run before the submitter returns. */
+static void task_cloud_sync_pending(task_cloud_sync_state_t *sync_state, int delta)
+{
+   slock_lock(tcs_running_lock);
+   sync_state->waiting += delta;
+   slock_unlock(tcs_running_lock);
+}
 
 /* Forward declarations for conflict resolution */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state);
@@ -93,6 +102,8 @@ static void task_cloud_sync_begin_handler(void *user_data, const char *path, boo
    if (!(sync_state = (task_cloud_sync_state_t *)task->state))
       return;
 
+   slock_lock(tcs_running_lock);
+   sync_state->waiting = 0;
    if (success)
    {
       RARCH_LOG(CSPFX "Begin succeeded.\n");
@@ -101,11 +112,10 @@ static void task_cloud_sync_begin_handler(void *user_data, const char *path, boo
    else
    {
       RARCH_WARN(CSPFX "Begin failed.\n");
+      task_free_title(task);
       task_set_title(task, strdup("Cloud Sync failed"));
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
-   slock_lock(tcs_running_lock);
-   sync_state->waiting = 0;
    slock_unlock(tcs_running_lock);
 }
 
@@ -204,8 +214,8 @@ static void task_cloud_sync_manifest_handler(void *user_data, const char *path,
    {
       RARCH_WARN(CSPFX "Server manifest fetch failed.\n");
       sync_state->failures = true;
-      sync_state->phase    = CLOUD_SYNC_PHASE_END;
       slock_lock(tcs_running_lock);
+      sync_state->phase    = CLOUD_SYNC_PHASE_END;
       sync_state->waiting = 0;
       slock_unlock(tcs_running_lock);
       return;
@@ -218,8 +228,8 @@ static void task_cloud_sync_manifest_handler(void *user_data, const char *path,
       sync_state->server_manifest = task_cloud_sync_create_manifest(file);
       filestream_close(file);
    }
-   sync_state->phase = CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST;
    slock_lock(tcs_running_lock);
+   sync_state->phase = CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST;
    sync_state->waiting = 0;
    slock_unlock(tcs_running_lock);
 }
@@ -230,11 +240,11 @@ static void task_cloud_sync_fetch_server_manifest(task_cloud_sync_state_t *sync_
 
    task_cloud_sync_manifest_filename(manifest_path, sizeof(manifest_path), true);
 
-   sync_state->waiting = 1;
+   task_cloud_sync_pending(sync_state, 1);
    if (!cloud_sync_read(MANIFEST_FILENAME_SERVER, manifest_path, task_cloud_sync_manifest_handler, sync_state))
    {
       RARCH_WARN(CSPFX "Could not read server manifest.\n");
-      sync_state->waiting = 0;
+      task_cloud_sync_pending(sync_state, -1);
       sync_state->phase = CLOUD_SYNC_PHASE_END;
    }
 }
@@ -292,7 +302,7 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
  * Adds all the files within the given directory to the provided
  * file list, with the exception of the ones that should be ignored
  */
-static void task_cloud_sync_manifest_append_dir(file_list_t *manifest,
+static bool task_cloud_sync_manifest_append_dir(file_list_t *manifest,
       const char *dir_fullpath, char *dir_name)
 {
    size_t i;
@@ -304,13 +314,14 @@ static void task_cloud_sync_manifest_append_dir(file_list_t *manifest,
 
    dir_list = dir_list_new(dir_fullpath_slash, NULL, false, true, true, true);
 
-   if (dir_list->size == 0)
+   if (!dir_list)
+      return false;
+   if (dir_list->size && manifest->size + dir_list->size > manifest->capacity &&
+       !file_list_reserve(manifest, manifest->size + dir_list->size))
    {
-	   string_list_free(dir_list);
-	   return;
+      string_list_free(dir_list);
+      return false;
    }
-
-   file_list_reserve(manifest, manifest->size + dir_list->size);
    for (i = 0; i < dir_list->size; i++)
    {
       size_t      idx = manifest->size;
@@ -333,9 +344,8 @@ static void task_cloud_sync_manifest_append_dir(file_list_t *manifest,
       file_list_set_alt_at_offset(manifest, idx, alt);
    }
 
-   /* TODO Is this freed anywhere else? Am I missing something? The dir_list's contents are strdup'ed, so freeing this shouldn't break anything
-    * Remove this comment once a decision has been taken*/
    string_list_free(dir_list);
+   return true;
 }
 
 /**
@@ -422,8 +432,13 @@ static void task_cloud_sync_build_current_manifest(task_cloud_sync_state_t *sync
    /* The userdata of the elements is actually the full path to the directory, while data is the name of the folder itself */
    /* The paths iterated here are not portable, because they are still used for iterating later on */
    for (i = 0; i < dirlist->size; i++)
-      task_cloud_sync_manifest_append_dir(sync_state->current_manifest,
-            (const char*)dirlist->elems[i].userdata, dirlist->elems[i].data);
+      if (!task_cloud_sync_manifest_append_dir(sync_state->current_manifest,
+            (const char*)dirlist->elems[i].userdata, dirlist->elems[i].data))
+      {
+         sync_state->failures = true;
+         sync_state->phase    = CLOUD_SYNC_PHASE_END;
+         return;
+      }
 
    file_list_sort_on_alt(sync_state->current_manifest);
    sync_state->phase = CLOUD_SYNC_PHASE_DIFF;
@@ -472,9 +487,16 @@ static void task_cloud_sync_add_to_updated_manifest(task_cloud_sync_state_t *syn
    slock_lock(tcs_running_lock);
    list = server ? sync_state->updated_server_manifest : sync_state->updated_local_manifest;
    idx = list->size;
-   file_list_append(list, NULL, NULL, 0, 0, 0);
-   file_list_set_alt_at_offset(list, idx, key);
-   list->list[idx].userdata = hash;
+   /* Each manifest frees its own userdata. NULL means a deletion. */
+   if (file_list_append(list, NULL, NULL, 0, 0, 0))
+   {
+      file_list_set_alt_at_offset(list, idx, key);
+      list->list[idx].userdata = hash ? strdup(hash) : NULL;
+      if (!list->list[idx].alt || (hash && !list->list[idx].userdata))
+         sync_state->incomplete_manifest = true;
+   }
+   else
+      sync_state->incomplete_manifest = true;
    slock_unlock(tcs_running_lock);
 }
 
@@ -584,6 +606,7 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
       /* if the file fetched from the server does not match its own hash, the manifest needs to be updated */
       if (!string_is_equal(hash, CS_FILE_HASH(server_file)))
          sync_state->need_manifest_uploaded = true;
+      free(hash);
       sync_state->downloads++;
    }
    else
@@ -597,9 +620,7 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
       sync_state->failures = true;
    }
 
-   slock_lock(tcs_running_lock);
-   sync_state->waiting--;
-   slock_unlock(tcs_running_lock);
+   task_cloud_sync_pending(sync_state, -1);
 
    free(fetch_state);
 }
@@ -673,10 +694,10 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
    }
    fetch_state->sync_state  = sync_state;
    fetch_state->server_file = server_file;
-   if (cloud_sync_read(key, filename, task_cloud_sync_fetch_cb, fetch_state))
-      sync_state->waiting++;
-   else
+   task_cloud_sync_pending(sync_state, 1);
+   if (!cloud_sync_read(key, filename, task_cloud_sync_fetch_cb, fetch_state))
    {
+      task_cloud_sync_pending(sync_state, -1);
       RARCH_WARN(CSPFX "Wanted to fetch %s but failed.\n", key);
       task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
       sync_state->failures = true;
@@ -746,9 +767,7 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
       sync_state->failures = true;
    }
 
-   slock_lock(tcs_running_lock);
-   sync_state->waiting--;
-   slock_unlock(tcs_running_lock);
+   task_cloud_sync_pending(sync_state, -1);
 }
 
 /**
@@ -780,10 +799,11 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
 
    RARCH_LOG(CSPFX "Uploading \"%s\".\n", path);
 
+   free(item->userdata);
    item->userdata = task_cloud_sync_md5_rfile(file);
 
    filestream_seek(file, 0, SEEK_SET);
-   sync_state->waiting++;
+   task_cloud_sync_pending(sync_state, 1);
    if (!cloud_sync_update(path, file, task_cloud_sync_upload_cb, sync_state))
    {
       /* if the upload fails, try to resurrect the hash from the last sync */
@@ -794,7 +814,7 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
          task_cloud_sync_add_to_updated_manifest(sync_state, path, CS_FILE_HASH(local_file), false);
       }
       filestream_close(file);
-      sync_state->waiting--;
+      task_cloud_sync_pending(sync_state, -1);
       sync_state->failures = true;
       RARCH_WARN(CSPFX "Uploading \"%s\" failed.\n", path);
    }
@@ -885,9 +905,7 @@ static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool su
       }
       RARCH_WARN(CSPFX "Deleting \"%s\" failed.\n", path);
       sync_state->failures = true;
-      slock_lock(tcs_running_lock);
-      sync_state->waiting--;
-      slock_unlock(tcs_running_lock);
+      task_cloud_sync_pending(sync_state, -1);
       return;
    }
 
@@ -898,9 +916,7 @@ static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool su
    task_cloud_sync_add_to_updated_manifest(sync_state, path, NULL, true);
    task_cloud_sync_add_to_updated_manifest(sync_state, path, NULL, false);
    sync_state->need_manifest_uploaded = true;
-   slock_lock(tcs_running_lock);
-   sync_state->waiting--;
-   slock_unlock(tcs_running_lock);
+   task_cloud_sync_pending(sync_state, -1);
 }
 
 static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state)
@@ -916,7 +932,7 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
 
    RARCH_LOG(CSPFX "Deleting \"%s\".\n", key);
 
-   sync_state->waiting++;
+   task_cloud_sync_pending(sync_state, 1);
    if (!cloud_sync_free(key, task_cloud_sync_delete_cb, sync_state))
    {
       /* if the delete fails, resurrect the hash from the last sync */
@@ -928,7 +944,7 @@ static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_sta
       }
       task_cloud_sync_add_to_updated_manifest(sync_state, key, CS_FILE_HASH(server_file), true);
       /* we don't mark need_manifest_uploaded here, nothing has changed */
-      sync_state->waiting--;
+      task_cloud_sync_pending(sync_state, -1);
    }
 }
 
@@ -1124,9 +1140,15 @@ static void task_cloud_sync_update_manifest_cb(void *user_data, const char *path
    if (!sync_state)
       return;
 
-   RARCH_LOG(CSPFX "Uploading updated manifest succeeded.\n");
-   sync_state->phase = CLOUD_SYNC_PHASE_END;
+   if (success)
+      RARCH_LOG(CSPFX "Uploading updated manifest succeeded.\n");
+   else
+   {
+      RARCH_WARN(CSPFX "Uploading updated manifest failed.\n");
+      sync_state->failures = true;
+   }
    slock_lock(tcs_running_lock);
+   sync_state->phase = CLOUD_SYNC_PHASE_END;
    sync_state->waiting = 0;
    slock_unlock(tcs_running_lock);
 }
@@ -1202,12 +1224,12 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
       task_cloud_sync_manifest_filename(manifest_path, sizeof(manifest_path), true);
       file = task_cloud_sync_write_updated_manifest(sync_state->updated_server_manifest, manifest_path);
       filestream_seek(file, 0, SEEK_SET);
-      sync_state->waiting = 1;
+      task_cloud_sync_pending(sync_state, 1);
       if (!cloud_sync_update(MANIFEST_FILENAME_SERVER, file, task_cloud_sync_update_manifest_cb, sync_state))
       {
          RARCH_ERR(CSPFX "Uploading updated manifest failed.\n");
          filestream_close(file);
-         sync_state->waiting = 0;
+         task_cloud_sync_pending(sync_state, -1);
          sync_state->failures = true;
          sync_state->phase = CLOUD_SYNC_PHASE_END;
       }
@@ -1223,10 +1245,9 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
    task_cloud_sync_state_t *sync_state = NULL;
    retro_time_t             end_time   = cpu_features_get_time_usec();
 
-   if (!task)
+   if (!task || !(sync_state = (task_cloud_sync_state_t *)task->state))
       return;
 
-   if ((sync_state = (task_cloud_sync_state_t *)task->state))
    {
       char title[128];
       size_t _len = strlcpy(title, "Cloud Sync finished", sizeof(title));
@@ -1238,6 +1259,7 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
          _len += strlcpy(title + _len, " and ", sizeof(title) - _len);
       if (sync_state->conflicts)
          strlcpy(title + _len, "conflicts", sizeof(title) - _len);
+      task_free_title(task);
       task_set_title(task, strdup(title));
    }
 
@@ -1247,12 +1269,17 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
          (end_time - sync_state->start_time) % (1000 * 1000),
          sync_state->uploads, sync_state->downloads);
 
+   /* Both at once: the handler must neither end twice nor see a freed state */
+   slock_lock(tcs_running_lock);
+   sync_state->waiting = 0;
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   slock_unlock(tcs_running_lock);
 }
 
 static void task_cloud_sync_task_handler(retro_task_t *task)
 {
    task_cloud_sync_state_t *sync_state = NULL;
+   enum task_cloud_sync_phase phase;
 
    if (!task)
       goto task_finished;
@@ -1260,12 +1287,13 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
    if (!(sync_state = (task_cloud_sync_state_t *)task->state))
       goto task_finished;
 
-   if (task->flags & RETRO_TASK_FLG_CANCELLED)
-      sync_state->phase = CLOUD_SYNC_PHASE_END;
-
    slock_lock(tcs_running_lock);
+   if (sync_state->incomplete_manifest)
+      sync_state->failures = true;
+   phase = (sync_state->incomplete_manifest || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+         ? CLOUD_SYNC_PHASE_END : sync_state->phase;
    /* we can transfer more than one file at a time */
-   if (sync_state->waiting > ((sync_state->phase == CLOUD_SYNC_PHASE_DIFF) ? 4U : 0U))
+   if (sync_state->waiting > ((phase == CLOUD_SYNC_PHASE_DIFF) ? 4U : 0U))
    {
       task->when = cpu_features_get_time_usec() + 17 * 1000; /* 17ms */
       slock_unlock(tcs_running_lock);
@@ -1273,16 +1301,18 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
    }
    slock_unlock(tcs_running_lock);
 
-   if (task->flags & RETRO_TASK_FLG_FINISHED)
+   if (task_get_flags(task) & RETRO_TASK_FLG_FINISHED)
        goto task_finished;
 
-   switch (sync_state->phase)
+   switch (phase)
    {
       case CLOUD_SYNC_PHASE_BEGIN:
-         sync_state->waiting = 1;
+         task_cloud_sync_pending(sync_state, 1);
          if (!cloud_sync_begin(task_cloud_sync_begin_handler, task))
          {
+            task_cloud_sync_pending(sync_state, -1);
             RARCH_WARN(CSPFX "Could not begin.\n");
+            task_free_title(task);
             task_set_title(task, strdup("Cloud Sync failed"));
             goto task_finished;
          }
@@ -1304,9 +1334,10 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
          task_cloud_sync_update_manifests(sync_state);
          break;
       case CLOUD_SYNC_PHASE_END:
-         sync_state->waiting = 1;
+         task_cloud_sync_pending(sync_state, 1);
          if (!cloud_sync_end(task_cloud_sync_end_handler, task))
          {
+            task_cloud_sync_pending(sync_state, -1);
             RARCH_WARN(CSPFX "Could not end?!\n");
             goto task_finished;
          }
@@ -1323,7 +1354,7 @@ task_finished:
 static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
-   task_cloud_sync_state_t *sync_state = (task_cloud_sync_state_t *)task_data;
+   task_cloud_sync_state_t *sync_state = (task_cloud_sync_state_t *)task->state;
 
    if (!sync_state)
       return;
@@ -1340,6 +1371,7 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       file_list_free(sync_state->updated_local_manifest);
 
    free(sync_state);
+   task->state = NULL;
 }
 
 static bool task_cloud_sync_task_finder(retro_task_t *task, void *user_data)
@@ -1361,7 +1393,8 @@ static bool task_cloud_sync_cancel_finder(retro_task_t *task, void *user_data)
    if (task->handler != task_cloud_sync_task_handler)
       return false;
 
-   task_queue_cancel_task(task);
+   /* The threaded finder already holds running_lock. */
+   task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
    return true;
 }
 
@@ -1376,8 +1409,8 @@ static void task_push_cloud_sync_with_mode(int conflict_resolution)
    if (!cloud_sync_enable)
       return;
 
-   if (!tcs_running_lock)
-      tcs_running_lock = slock_new();
+   if (!tcs_running_lock && !(tcs_running_lock = slock_new()))
+      return;
 
    find_data.func = task_cloud_sync_task_finder;
    if (task_queue_find(&find_data))

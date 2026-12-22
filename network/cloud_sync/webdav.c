@@ -491,7 +491,8 @@ static void webdav_stat_cb(retro_task_t *task, void *task_data, void *user_data,
    if (webdav_needs_reauth(data))
    {
       char *auth_header = webdav_get_auth_header("OPTIONS", webdav_st->url);
-      task_push_webdav_stat(webdav_st->url, true, auth_header, webdav_stat_cb, webdav_cb_st);
+      if (!task_push_webdav_stat(webdav_st->url, true, auth_header, webdav_stat_cb, webdav_cb_st))
+         webdav_stat_cb(NULL, NULL, webdav_cb_st, NULL);
       free(auth_header);
       return;
    }
@@ -533,7 +534,8 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       webdav_cb_state_t *webdav_cb_st = (webdav_cb_state_t*)calloc(1, sizeof(webdav_cb_state_t));
       webdav_cb_st->cb        = cb;
       webdav_cb_st->user_data = user_data;
-      task_push_webdav_stat(webdav_st->url, true, auth_header, webdav_stat_cb, webdav_cb_st);
+      if (!task_push_webdav_stat(webdav_st->url, true, auth_header, webdav_stat_cb, webdav_cb_st))
+         webdav_stat_cb(NULL, NULL, webdav_cb_st, NULL);
       free(auth_header);
    }
    else
@@ -583,7 +585,8 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
 
       RARCH_DBG("[webdav] GET %s\n", url_encoded);
       auth_header = webdav_get_auth_header("GET", url_encoded);
-      task_push_http_transfer_with_headers(url_encoded, true, NULL, auth_header, webdav_read_cb, webdav_cb_st);
+      if (!task_push_http_transfer_with_headers(url_encoded, true, NULL, auth_header, webdav_read_cb, webdav_cb_st))
+         webdav_read_cb(NULL, NULL, webdav_cb_st, NULL);
       free(auth_header);
       return;
    }
@@ -633,6 +636,8 @@ static bool webdav_read(const char *path, const char *file,
    t = task_push_http_transfer_with_headers(url_encoded, true, NULL,
          auth_header, webdav_read_cb, webdav_cb_st);
    free(auth_header);
+   if (!t)
+      free(webdav_cb_st);
    return (t != NULL);
 }
 
@@ -650,7 +655,8 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
    {
       RARCH_DBG("[webdav] MKCOL %s\n", webdav_mkdir_st->url);
       auth_header = webdav_get_auth_header("MKCOL", webdav_mkdir_st->url);
-      task_push_webdav_mkdir(webdav_mkdir_st->url, true, auth_header, webdav_mkdir_cb, webdav_mkdir_st);
+      if (!task_push_webdav_mkdir(webdav_mkdir_st->url, true, auth_header, webdav_mkdir_cb, webdav_mkdir_st))
+         webdav_mkdir_cb(NULL, NULL, webdav_mkdir_st, NULL);
       free(auth_header);
       return;
    }
@@ -675,7 +681,8 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
       webdav_mkdir_st->last_slash[1] = '\0';
       RARCH_DBG("[webdav] MKCOL %s\n", webdav_mkdir_st->url);
       auth_header = webdav_get_auth_header("MKCOL", webdav_mkdir_st->url);
-      task_push_webdav_mkdir(webdav_mkdir_st->url, true, auth_header, webdav_mkdir_cb, webdav_mkdir_st);
+      if (!task_push_webdav_mkdir(webdav_mkdir_st->url, true, auth_header, webdav_mkdir_cb, webdav_mkdir_st))
+         webdav_mkdir_cb(NULL, NULL, webdav_mkdir_st, NULL);
       free(auth_header);
    }
    else
@@ -765,7 +772,8 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 
    RARCH_DBG("[webdav] PUT %s\n", url_encoded);
    auth_header = webdav_get_auth_header("PUT", url_encoded);
-   task_push_webdav_put(url_encoded, buf, len, true, auth_header, webdav_update_cb, webdav_cb_st);
+   if (!task_push_webdav_put(url_encoded, buf, len, true, auth_header, webdav_update_cb, webdav_cb_st))
+      webdav_update_cb(NULL, NULL, webdav_cb_st, NULL);
    free(auth_header);
 
    free(buf);
@@ -819,7 +827,8 @@ static void webdav_delete_cb(retro_task_t *task, void *task_data,
 
       RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
       auth_header = webdav_get_auth_header("DELETE", url_encoded);
-      task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st);
+      if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
+         webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
       free(auth_header);
       return;
    }
@@ -896,7 +905,8 @@ static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
 
    RARCH_DBG("[webdav] MOVE %s -> %s\n", url_encoded, dest_encoded);
    auth_header = webdav_get_auth_header("MOVE", url_encoded);
-   task_push_webdav_move(url_encoded, dest_encoded, true, auth_header, webdav_backup_cb, webdav_cb_st);
+   if (!task_push_webdav_move(url_encoded, dest_encoded, true, auth_header, webdav_backup_cb, webdav_cb_st))
+      webdav_backup_cb(NULL, NULL, webdav_cb_st, NULL);
    free(auth_header);
 }
 
@@ -926,7 +936,8 @@ static bool webdav_delete(const char *path, cloud_sync_complete_handler_t cb, vo
 
       RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
       auth_header = webdav_get_auth_header("DELETE", url_encoded);
-      task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st);
+      if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
+         webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
       free(auth_header);
    }
    else
