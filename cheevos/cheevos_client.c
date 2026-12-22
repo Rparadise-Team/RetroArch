@@ -500,6 +500,8 @@ bool rcheevos_client_download_badge(rc_client_download_queue_t* queue,
 #endif
 
    taskdata = (rc_client_download_task_data_t*)malloc(sizeof(*taskdata));
+   if (!taskdata)
+      return false;
    taskdata->queue = queue;
    strlcpy(taskdata->badge_fullpath, badge_fullpath, sizeof(taskdata->badge_fullpath));
    strlcpy(taskdata->badge_name, badge_name, sizeof(taskdata->badge_name));
@@ -554,7 +556,12 @@ static void rcheevos_client_fetch_next_badge(rc_client_download_queue_t* queue)
 #ifdef HAVE_THREADS
       slock_lock(queue->lock);
 #endif
-      if (rcheevos_priority_badge_pending)
+      if (queue != rcheevos_active_badge_queue ||
+          !get_rcheevos_locals()->client ||
+          queue->client != get_rcheevos_locals()->client ||
+          queue->game != rc_client_get_game_info(get_rcheevos_locals()->client))
+         queue->pass = 2;
+      else if (rcheevos_priority_badge_pending)
       {
          strlcpy(prioritized_badge_url, rcheevos_priority_badge_url, sizeof(prioritized_badge_url));
          strlcpy(prioritized_badge_name, rcheevos_priority_badge_name, sizeof(prioritized_badge_name));
@@ -562,10 +569,6 @@ static void rcheevos_client_fetch_next_badge(rc_client_download_queue_t* queue)
          use_prioritized_badge           = true;
       }
 
-      /* if the game is no longer loaded, stop processing the queue */
-      if (queue->game != rc_client_get_game_info(queue->client))
-         queue->pass = 2;
-	   
       while (!use_prioritized_badge && queue->pass < 2)
       {
          if (queue->bucket_index >= queue->list->num_buckets)
@@ -609,7 +612,7 @@ static void rcheevos_client_fetch_next_badge(rc_client_download_queue_t* queue)
          break;
       }
 
-      if (!next_badge)
+      if (!next_badge && !use_prioritized_badge)
       {
          if (--queue->outstanding_requests == 0)
             done = true;
@@ -647,8 +650,10 @@ static void rcheevos_client_fetch_next_badge(rc_client_download_queue_t* queue)
       slock_free(queue->lock);
 #endif
       if (rcheevos_active_badge_queue == queue)
+      {
          rcheevos_active_badge_queue = NULL;
-      rcheevos_priority_badge_pending = false;
+         rcheevos_priority_badge_pending = false;
+      }
 
       free(queue);
    }
@@ -680,17 +685,31 @@ void rcheevos_client_download_achievement_badges(rc_client_t* client)
    rc_client_download_queue_t *queue = (rc_client_download_queue_t*)
       calloc(1, sizeof(*queue));
 
+   if (!queue)
+      return;
    queue->client = client;
    queue->game   = rc_client_get_game_info(client);
    queue->list   = rc_client_create_achievement_list(client,
       RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL,
       RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+   if (!queue->list)
+   {
+      free(queue);
+      return;
+   }
    queue->outstanding_requests = RCHEEVOS_CONCURRENT_BADGE_DOWNLOADS;
-   rcheevos_active_badge_queue = queue;
 
 #ifdef HAVE_THREADS
    queue->lock = slock_new();
+   if (!queue->lock)
+   {
+      rc_client_destroy_achievement_list(queue->list);
+      free(queue);
+      return;
+   }
 #endif
+   rcheevos_priority_badge_pending = false;
+   rcheevos_active_badge_queue = queue;
 
    for (i = 0; i < RCHEEVOS_CONCURRENT_BADGE_DOWNLOADS; i++)
       rcheevos_client_fetch_next_badge(queue);
