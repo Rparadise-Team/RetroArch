@@ -112,6 +112,9 @@ HAVE_AUDIOIO = 1
 HAVE_TRANSLATE = 0
 HAVE_VIDEO_LAYOUT = 1
 
+# Offline achievements (cheevos/cheevos_offline.c) need no network
+HAVE_CHEEVOS = 1
+
 ADD_NETWORKING = 0
 
 ifeq ($(ADD_NETWORKING),1)

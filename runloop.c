@@ -161,6 +161,7 @@
 #ifdef HAVE_CHEEVOS
 #include "cheevos/cheevos.h"
 #include "cheevos/cheevos_menu.h"
+#include "cheevos/cheevos_offline.h"
 #endif
 
 #ifdef HAVE_NETWORKING
@@ -4349,7 +4350,11 @@ static bool event_init_content(
     */
 #ifdef HAVE_CHEEVOS
    if (     !cheevos_enable
-         || !cheevos_hardcore_mode_enable)
+         || !cheevos_hardcore_mode_enable
+#ifndef HAVE_NETWORKING
+         || true /* offline achievements are never hardcore */
+#endif
+         || rcheevos_offline_active())
 #endif
    {
 #ifdef HAVE_BSV_MOVIE

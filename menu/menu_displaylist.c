@@ -42,6 +42,7 @@
 #ifdef HAVE_CHEEVOS
 #include "../cheevos/cheevos.h"
 #include "../cheevos/cheevos_menu.h"
+#include "../cheevos/cheevos_offline.h"
 #endif
 
 #ifdef HAVE_NETWORKING
@@ -3813,7 +3814,11 @@ static int menu_displaylist_parse_load_content_settings(
 			   FILE_TYPE_MIYOO_SAVE_CPU_ROM, 0, 0, NULL))
             count++;
 #ifdef HAVE_CHEEVOS
-         if (settings->bools.cheevos_enable)
+         if (settings->bools.cheevos_enable
+#ifndef HAVE_NETWORKING
+               && rcheevos_offline_active() /* as miyoo_menu_root_entry_shown() */
+#endif
+            )
             if (menu_entries_append(list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MIYOO_ACHIEVEMENTS),
                   msg_hash_to_str(MENU_ENUM_LABEL_MIYOO_ACHIEVEMENTS),

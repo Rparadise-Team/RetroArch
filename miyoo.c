@@ -17,6 +17,7 @@
 #include "verbosity.h"
 #ifdef HAVE_CHEEVOS
 #include "cheevos/cheevos.h"
+#include "cheevos/cheevos_offline.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,6 +241,10 @@ bool miyoo_menu_root_entry_shown(enum miyoo_menu_root_entry entry)
 #ifdef HAVE_CHEEVOS
           {
              settings_t *settings = config_get_ptr();
+#ifndef HAVE_NETWORKING
+             if (!rcheevos_offline_active())
+                return false;
+#endif
              return settings && settings->bools.cheevos_enable;
           }
 #else

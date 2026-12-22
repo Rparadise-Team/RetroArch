@@ -61,6 +61,7 @@
 #include "cheevos_client.h"
 #include "cheevos_menu.h"
 #include "cheevos_locals.h"
+#include "cheevos_offline.h"
 
 #include "../network/netplay/netplay.h"
 
@@ -338,8 +339,10 @@ static bool rcheevos_is_game_loaded(void)
 
 static bool rcheevos_is_player_active(void)
 {
+#ifdef HAVE_NETWORKING
    if (netplay_is_spectating())
       return false;
+#endif
 
    /* TODO: disallow player slots other than player one unless it's a [Multi] set */
 
@@ -490,7 +493,12 @@ static void rcheevos_award_achievement(const rc_client_achievement_t* cheevo)
          strlcat(badge_path, FILE_PATH_PNG_EXTENSION, sizeof(badge_path));
 
          /* LÓGICA ASÍNCRONA: Si no existe en la SD, lo mandamos a la sala de espera */
-         if (!path_is_valid(badge_path))
+         if (!path_is_valid(badge_path) && rcheevos_offline_active())
+         {
+            /* offline nothing will bring it: show the message right now */
+            strlcpy(badge_title, "00000", sizeof(badge_title));
+         }
+         else if (!path_is_valid(badge_path))
          {
             if (rcheevos_locals.unlock_badge_pending)
             {
@@ -1036,7 +1044,8 @@ static void rcheevos_toggle_hardcore_active(rcheevos_locals_t* locals)
 void rcheevos_toggle_hardcore_paused(void)
 {
    /* if hardcore mode is not enabled, we can't toggle whether its active */
-   if (config_get_ptr()->bools.cheevos_hardcore_mode_enable)
+   if (     config_get_ptr()->bools.cheevos_hardcore_mode_enable
+         && !rcheevos_offline_active())
       rcheevos_toggle_hardcore_active(&rcheevos_locals);
 }
 
@@ -1048,7 +1057,8 @@ void rcheevos_hardcore_enabled_changed(void)
    const settings_t* settings = config_get_ptr();
    const bool enabled         = settings
       && settings->bools.cheevos_enable
-      && settings->bools.cheevos_hardcore_mode_enable;
+      && settings->bools.cheevos_hardcore_mode_enable
+      && !rcheevos_offline_active(); /* offline is always softcore */
    const bool was_enabled = rcheevos_hardcore_active();
 
    if (enabled != was_enabled)
@@ -1661,7 +1671,9 @@ static void rcheevos_show_game_placard(void)
          strlcat(badge_path, FILE_PATH_PNG_EXTENSION, sizeof(badge_path));
 
          rcheevos_get_badge_texture(badge_name, false, true);
-         if (!path_is_valid(badge_path))
+         if (!path_is_valid(badge_path) && rcheevos_offline_active())
+            strlcpy(badge_name, "00000", sizeof(badge_name));
+         else if (!path_is_valid(badge_path))
          {
             rcheevos_locals.summary_badge_pending = true;
 			rcheevos_locals.summary_badge_retries = 0;
@@ -1777,7 +1789,11 @@ static void rcheevos_client_login_callback(int result,
    else
    {
       settings_t* settings = config_get_ptr();
-      if (user->token[0])
+      if (rcheevos_offline_active())
+      {
+         /* the token of the copy can be older than the configured one */
+      }
+      else if (user->token[0])
       {
          /* store the token, clear the password */
          strlcpy(settings->arrays.cheevos_token, user->token,
@@ -1951,7 +1967,13 @@ bool rcheevos_load(const void *data)
    settings_t *settings               = config_get_ptr();
    bool cheevos_enable;
 
+   rcheevos_offline_refresh();
+
    cheevos_enable = settings && settings->bools.cheevos_enable;
+#ifndef HAVE_NETWORKING
+   /* without network only the offline copy can be used */
+   cheevos_enable = cheevos_enable && rcheevos_offline_active();
+#endif
 
 #if defined(MIYOOMINI) && defined(MIYOO_CUSTOM_MENU)
    if (miyoo_menu_netplay_cheevos_suspended())
@@ -2013,7 +2035,8 @@ bool rcheevos_load(const void *data)
       rcheevos_client_download_placeholder_badge();
    }
 
-   rc_client_set_hardcore_enabled(rcheevos_locals.client, settings->bools.cheevos_hardcore_mode_enable);
+   rc_client_set_hardcore_enabled(rcheevos_locals.client,
+         settings->bools.cheevos_hardcore_mode_enable && !rcheevos_offline_active());
    rc_client_set_unofficial_enabled(rcheevos_locals.client, settings->bools.cheevos_test_unofficial);
    rc_client_set_encore_mode_enabled(rcheevos_locals.client, settings->bools.cheevos_start_active);
    rc_client_set_spectator_mode_enabled(rcheevos_locals.client, !rcheevos_is_player_active());

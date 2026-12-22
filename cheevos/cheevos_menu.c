@@ -18,6 +18,7 @@
 
 #include "cheevos_locals.h"
 #include "cheevos_client.h"
+#include "cheevos_offline.h"
 
 #include "../gfx/gfx_display.h"
 #include "../file_path_special.h"
@@ -338,7 +339,8 @@ void rcheevos_menu_populate_hardcore_pause_submenu(void* data, bool cheevos_hard
    const rcheevos_locals_t* rcheevos_locals = get_rcheevos_locals();
    menu_displaylist_info_t* info            = (menu_displaylist_info_t*)data;
 
-   if (cheevos_hardcore_mode_enable && rc_client_get_game_info(rcheevos_locals->client))
+   if (cheevos_hardcore_mode_enable && !rcheevos_offline_active()
+         && rc_client_get_game_info(rcheevos_locals->client))
    {
       if (rc_client_get_hardcore_enabled(rcheevos_locals->client))
       {
@@ -406,7 +408,8 @@ void rcheevos_menu_populate(void* data, bool cheevos_enable,
       /* First menu item is the Pause/Resume Hardcore option
        * (unless hardcore is completely disabled) */
       if (     cheevos_enable
-            && cheevos_hardcore_mode_enable)
+            && cheevos_hardcore_mode_enable
+            && !rcheevos_offline_active())
       {
          if (rc_client_get_hardcore_enabled(rcheevos_locals->client))
             menu_entries_append(info->list,
@@ -636,7 +639,8 @@ void rcheevos_menu_populate_miyoo(void* data, bool cheevos_enable,
    {
       /* Keep generic quickmenu hardcore pause/resume action in Miyoo menu. */
       if (     cheevos_enable
-            && cheevos_hardcore_mode_enable)
+            && cheevos_hardcore_mode_enable
+            && !rcheevos_offline_active())
       {
          if (rc_client_get_hardcore_enabled(rcheevos_locals->client))
             menu_entries_append(info->list,
@@ -846,7 +850,7 @@ uintptr_t rcheevos_get_badge_texture(const char* badge, bool locked, bool downlo
    if (!gfx_display_reset_textures_list(badge_file, fullpath,
       &tex, TEXTURE_FILTER_MIPMAP_LINEAR, NULL, NULL))
    {
-      if (download_if_missing)
+      if (download_if_missing && !rcheevos_offline_active())
       {
          static bool badge_download_notification_shown = false;
          const rcheevos_locals_t* rcheevos_locals = get_rcheevos_locals();

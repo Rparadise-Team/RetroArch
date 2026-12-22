@@ -16,6 +16,7 @@
 #include "cheevos_client.h"
 
 #include "cheevos.h"
+#include "cheevos_offline.h"
 
 #include <file/file_path.h>
 #include <streams/file_stream.h>
@@ -136,6 +137,21 @@ void rcheevos_get_user_agent(rcheevos_locals_t *locals,
 
    *ptr = '\0';
 }
+
+#ifndef HAVE_NETWORKING
+/* Mini V1/V4: no network, achievements only work with the offline copy */
+void rcheevos_client_server_call(const rc_api_request_t* request,
+   rc_client_server_callback_t callback, void* callback_data, rc_client_t* client)
+{
+   rcheevos_offline_server_call(request, callback, callback_data, client);
+}
+
+void rcheevos_client_download_placeholder_badge(void) { }
+void rcheevos_client_download_game_badge(const rc_client_game_t* game) { }
+void rcheevos_client_download_achievement_badges(rc_client_t* client) { }
+void rcheevos_client_download_badge_from_url(const char* url, const char* badge_name) { }
+void rcheevos_client_download_badge_from_url_prioritized(const char* url, const char* badge_name) { }
+#else
 
 /****************************
  * server interaction       *
@@ -310,8 +326,15 @@ void rcheevos_client_server_call(const rc_api_request_t* request,
    rc_client_server_callback_t callback, void* callback_data, rc_client_t* client)
 {
    rcheevos_locals_t *rcheevos_locals   = (rcheevos_locals_t*)get_rcheevos_locals();
-   rc_client_http_task_data_t *taskdata = (rc_client_http_task_data_t*)
-      malloc(sizeof(rc_client_http_task_data_t));
+   rc_client_http_task_data_t *taskdata;
+
+   if (rcheevos_offline_active())
+   {
+      rcheevos_offline_server_call(request, callback, callback_data, client);
+      return;
+   }
+
+   taskdata = (rc_client_http_task_data_t*)malloc(sizeof(rc_client_http_task_data_t));
 
    taskdata->callback      = callback;
    taskdata->callback_data = callback_data;
@@ -462,6 +485,10 @@ bool rcheevos_client_download_badge(rc_client_download_queue_t* queue,
    char badge_root_path[512] = "";
    char badge_fullpath[512] = "";
    rcheevos_locals_t* rcheevos_locals = get_rcheevos_locals();
+
+   /* offline: only the badges already on the card are shown */
+   if (rcheevos_offline_active())
+      return false;
 
    /* Ensure the root badges directory exists. */
    fill_pathname_application_special(badge_root_path, sizeof(badge_root_path),
@@ -682,9 +709,12 @@ void rcheevos_client_download_game_badge(const rc_client_game_t* game)
 void rcheevos_client_download_achievement_badges(rc_client_t* client)
 {
    size_t i;
-   rc_client_download_queue_t *queue = (rc_client_download_queue_t*)
-      calloc(1, sizeof(*queue));
+   rc_client_download_queue_t *queue;
 
+   if (rcheevos_offline_active())
+      return;
+
+   queue = (rc_client_download_queue_t*)calloc(1, sizeof(*queue));
    if (!queue)
       return;
    queue->client = client;
@@ -716,3 +746,5 @@ void rcheevos_client_download_achievement_badges(rc_client_t* client)
 }
 
 #undef RCHEEVOS_CONCURRENT_BADGE_DOWNLOADS
+
+#endif /* HAVE_NETWORKING */
