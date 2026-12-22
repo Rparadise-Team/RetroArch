@@ -2204,7 +2204,9 @@ static uint32_t netplay_delta_frame_crc(netplay_t *netplay,
    /* A malformed container carries no core memory to hash: report a
     * mismatch (1 never equals a real CRC of a valid peer by chance
     * often enough to matter) so the state gets re-requested. */
-   if (!input)
+   /* The block length excludes padding and any following blocks. */
+   if (!input || (input != delta->state &&
+         netplay_read_block_size(input - 8) < netplay->coremem_size))
       return 1;
 
    return encoding_crc32(0L, input, netplay->coremem_size);
